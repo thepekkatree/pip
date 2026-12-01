@@ -37,6 +37,9 @@ def _pylock_package_from_install_requirement(
     dist = ireq.get_dist()
     download_info = ireq.download_info
     assert download_info
+    # As for direct_url.json (PEP 610), don't write user:password credentials
+    # to the lock file. Environment variable placeholders are kept.
+    url = download_info.to_dict()["url"]
     package_version = None
     package_vcs = None
     package_directory = None
@@ -47,7 +50,7 @@ def _pylock_package_from_install_requirement(
         if download_info.vcs_info:
             package_vcs = PackageVcs(
                 type=download_info.vcs_info.vcs,
-                url=download_info.url,
+                url=url,
                 path=None,
                 requested_revision=download_info.vcs_info.requested_revision,
                 commit_id=download_info.vcs_info.commit_id,
@@ -72,7 +75,7 @@ def _pylock_package_from_install_requirement(
             if not download_info.archive_info.hashes:
                 raise NotImplementedError()
             package_archive = PackageArchive(
-                url=download_info.url,
+                url=url,
                 path=None,
                 hashes=download_info.archive_info.hashes,
                 subdirectory=download_info.subdirectory,
@@ -90,14 +93,14 @@ def _pylock_package_from_install_requirement(
                 package_wheels = [
                     PackageWheel(
                         name=link.filename,
-                        url=download_info.url,
+                        url=url,
                         hashes=download_info.archive_info.hashes,
                     )
                 ]
             else:
                 package_sdist = PackageSdist(
                     name=link.filename,
-                    url=download_info.url,
+                    url=url,
                     hashes=download_info.archive_info.hashes,
                 )
         else:

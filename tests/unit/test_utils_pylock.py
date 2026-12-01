@@ -1,21 +1,28 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
+from unittest import mock
 
 import pytest
 
 from pip._vendor.packaging.pylock import (
+    Package,
     PackageArchive,
     PackageDirectory,
     PackageSdist,
     PackageVcs,
     PackageWheel,
 )
+from pip._vendor.packaging.version import Version
 
 from pip._internal.exceptions import InstallationError
+from pip._internal.models.direct_url import ArchiveInfo, DirectUrl, VcsInfo
 from pip._internal.utils.pylock import (
     _package_dist_url,
+    _pylock_package_from_install_requirement,
     package_archive_requirement_url,
     package_directory_requirement_url,
     package_sdist_requirement_url,
@@ -255,3 +262,86 @@ def test_package_wheel_requirement_url(
     assert package_wheel_requirement_url(
         pylock_path_or_url, package_wheel
     ) == _adapt_full_path_url(expected)
+
+
+_HASHES = {"sha256": "0" * 64}
+
+
+@pytest.mark.parametrize(
+    "is_direct, download_info, get_url, expected",
+    [
+        pytest.param(
+            False,
+            DirectUrl(
+                url="https://user:secret@example.com/pkg-1.0-py3-none-any.whl",
+                archive_info=ArchiveInfo(hashes=_HASHES),
+            ),
+            lambda package: package.wheels[0].url,
+            "https://example.com/pkg-1.0-py3-none-any.whl",
+            id="wheel",
+        ),
+        pytest.param(
+            False,
+            DirectUrl(
+                url="https://user:secret@example.com/pkg-1.0.tar.gz",
+                archive_info=ArchiveInfo(hashes=_HASHES),
+            ),
+            lambda package: package.sdist.url,
+            "https://example.com/pkg-1.0.tar.gz",
+            id="sdist",
+        ),
+        pytest.param(
+            True,
+            DirectUrl(
+                url="https://user:secret@example.com/pkg-1.0.tar.gz",
+                archive_info=ArchiveInfo(hashes=_HASHES),
+            ),
+            lambda package: package.archive.url,
+            "https://example.com/pkg-1.0.tar.gz",
+            id="archive",
+        ),
+        pytest.param(
+            True,
+            DirectUrl(
+                url="https://user:secret@example.com/repo.git",
+                vcs_info=VcsInfo(vcs="git", commit_id="1" * 40),
+            ),
+            lambda package: package.vcs.url,
+            "https://example.com/repo.git",
+            id="vcs",
+        ),
+        pytest.param(
+            True,
+            DirectUrl(
+                url="https://${USER}:${TOKEN}@example.com/pkg-1.0.tar.gz",
+                archive_info=ArchiveInfo(hashes=_HASHES),
+            ),
+            lambda package: package.archive.url,
+            "https://${USER}:${TOKEN}@example.com/pkg-1.0.tar.gz",
+            id="env-var-placeholders-kept",
+        ),
+        pytest.param(
+            True,
+            DirectUrl(
+                url="ssh://git@example.com/repo.git",
+                vcs_info=VcsInfo(vcs="git", commit_id="1" * 40),
+            ),
+            lambda package: package.vcs.url,
+            "ssh://git@example.com/repo.git",
+            id="git-user-kept",
+        ),
+    ],
+)
+def test_pylock_package_urls_have_no_credentials(
+    is_direct: bool,
+    download_info: DirectUrl,
+    get_url: Callable[[Package], Any],
+    expected: str,
+) -> None:
+    dist = mock.Mock(canonical_name="pkg", version=Version("1.0"))
+    ireq = mock.Mock(is_direct=is_direct, download_info=download_info)
+    ireq.get_dist.return_value = dist
+
+    package = _pylock_package_from_install_requirement(ireq, Path.cwd())
+
+    assert get_url(package) == expected
