@@ -699,6 +699,88 @@ class TestProcessLine:
         assert result[0].name == req_name
         assert not result[0].constraint
 
+    def test_http_req_file_credentials_are_redacted(
+        self,
+        finder: PackageFinder,
+        session: PipSession,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """
+        Credentials in a requirements file URL are hidden in where a
+        requirement comes from, including nested files, and in log messages.
+        """
+        req_file = "https://user:secret@me.com/me/req_file.txt"
+        nested_req_file = "https://user:secret@me.com/me/reqs.txt"
+
+        def get_file_content(
+            filename: str, *args: Any, **kwargs: Any
+        ) -> tuple[None, str]:
+            if filename == req_file:
+                return None, "--trusted-host=host1\n-r reqs.txt"
+            elif filename == nested_req_file:
+                return None, "hello"
+            pytest.fail(f"Unexpected file requested {filename}")
+
+        monkeypatch.setattr(
+            pip._internal.req.req_file, "get_file_content", get_file_content
+        )
+
+        with caplog.at_level(logging.INFO):
+            result = list(parse_reqfile(req_file, session=session, finder=finder))
+
+        assert len(result) == 1
+        assert result[0].comes_from == (
+            "-r https://user:****@me.com/me/reqs.txt (line 1)"
+        )
+        expected = (
+            "INFO",
+            "adding trusted host: 'host1' "
+            "(from line 1 of https://user:****@me.com/me/req_file.txt)",
+        )
+        assert expected in [(r.levelname, r.message) for r in caplog.records]
+        assert "secret" not in caplog.text
+
+    @pytest.mark.parametrize(
+        "content, expected_error",
+        [
+            (
+                "my-package=1.0",
+                "(from line 1 of https://user:****@me.com/me/req_file.txt)",
+            ),
+            (
+                "-r req_file.txt",
+                "https://user:****@me.com/me/req_file.txt recursively references "
+                "itself in https://user:****@me.com/me/req_file.txt",
+            ),
+        ],
+    )
+    def test_http_req_file_credentials_are_redacted_in_errors(
+        self,
+        session: PipSession,
+        monkeypatch: pytest.MonkeyPatch,
+        content: str,
+        expected_error: str,
+    ) -> None:
+        req_file = "https://user:secret@me.com/me/req_file.txt"
+
+        def get_file_content(
+            filename: str, *args: Any, **kwargs: Any
+        ) -> tuple[None, str]:
+            if filename == req_file:
+                return None, content
+            pytest.fail(f"Unexpected file requested {filename}")
+
+        monkeypatch.setattr(
+            pip._internal.req.req_file, "get_file_content", get_file_content
+        )
+
+        with pytest.raises(InstallationError) as exc:
+            list(parse_reqfile(req_file, session=session))
+
+        assert expected_error in str(exc.value)
+        assert "secret" not in str(exc.value)
+
 
 class TestBreakOptionsArgs:
     def test_no_args(self) -> None:

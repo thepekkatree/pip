@@ -26,6 +26,7 @@ from pip._internal.exceptions import InstallationError, RequirementsFileParseErr
 from pip._internal.models.release_control import ReleaseControl
 from pip._internal.models.search_scope import SearchScope
 from pip._internal.utils.compat import get_locale_encoding
+from pip._internal.utils.misc import redact_auth_from_url
 
 if TYPE_CHECKING:
     from pip._internal.index.package_finder import PackageFinder
@@ -172,14 +173,25 @@ def preprocess(content: str) -> ReqFileLines:
     return lines_enum
 
 
+def _redact_location(location: str) -> str:
+    """Hide credentials in a requirements file location shown to the user.
+
+    Local paths are returned unchanged.
+    """
+    if SCHEME_RE.search(location):
+        return redact_auth_from_url(location)
+    return location
+
+
 def handle_requirement_line(
     line: ParsedLine,
     options: optparse.Values | None = None,
 ) -> ParsedRequirement:
+    location = _redact_location(line.filename)
     # preserve for the nested code path
     line_comes_from = "{} {} (line {})".format(
         "-c" if line.constraint else "-r",
-        line.filename,
+        location,
         line.lineno,
     )
 
@@ -195,7 +207,7 @@ def handle_requirement_line(
         if dest in line.opts.__dict__ and line.opts.__dict__[dest]:
             req_options[dest] = line.opts.__dict__[dest]
 
-    line_source = f"line {line.lineno} of {line.filename}"
+    line_source = f"line {line.lineno} of {location}"
     return ParsedRequirement(
         requirement=line.requirement,
         is_editable=line.is_editable,
@@ -282,7 +294,7 @@ def handle_option_line(
 
         if session:
             for host in opts.trusted_hosts or []:
-                source = f"line {lineno} of {filename}"
+                source = f"line {lineno} of {_redact_location(filename)}"
                 session.add_trusted_host(host, source=source)
 
 
@@ -383,12 +395,13 @@ class RequirementsFileParser:
                 if req_path in parsed_files:
                     initial_file = parsed_files[req_path]
                     tail = (
-                        f" and again in {initial_file}"
+                        f" and again in {_redact_location(initial_file)}"
                         if initial_file is not None
                         else ""
                     )
                     raise RequirementsFileParseError(
-                        f"{req_path} recursively references itself in {filename}{tail}"
+                        f"{_redact_location(req_path)} recursively references "
+                        f"itself in {_redact_location(filename)}{tail}"
                     )
                 # Keeping a track where was each file first included in
                 new_parsed_files = parsed_files.copy()
